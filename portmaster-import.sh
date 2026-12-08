@@ -95,7 +95,14 @@ fi
 AUTH_HEADER=()
 [[ -n "$API_KEY" ]] && AUTH_HEADER=(-H "Authorization: Bearer $API_KEY")
 
-qs_bool() { [[ "$1" == "1" ]] && echo "true" || echo "false"; }
+# Portmaster's sync API tests these flags for presence (q.Has), not value:
+# "validate=false" still means validate-only. Send only the flags that are on.
+qs_flags() {
+  # qs_flags NAME=0|1 ...  -> "&name&other" for each flag set to 1
+  local kv out=""
+  for kv in "$@"; do [[ "${kv#*=}" == "1" ]] && out+="&${kv%%=*}"; done
+  printf '%s' "$out"
+}
 
 echo "==> Checking Portmaster API at $API_URL" >&2
 probe_code="$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH_HEADER[@]}" "$API_URL/api/v1/endpoints" || true)"
@@ -115,7 +122,7 @@ fail_with_auth_help() {
 
 echo "==> Importing global settings" >&2
 global_body="$(jq -c '.global' "$BUNDLE")"
-url="$API_URL/api/v1/sync/settings/import?to=global&validate=$(qs_bool "$DRY_RUN")&reset=$(qs_bool "$RESET")&allowUnknown=$(qs_bool "$ALLOW_UNKNOWN")"
+url="$API_URL/api/v1/sync/settings/import?to=global$(qs_flags validate="$DRY_RUN" reset="$RESET" allowUnknown="$ALLOW_UNKNOWN")"
 resp="$(curl -sS -X POST "${AUTH_HEADER[@]}" -H 'Content-Type: application/json' --data-raw "$global_body" -w '\n%{http_code}' "$url")"
 code="$(tail -n1 <<<"$resp")"; body="$(sed '$d' <<<"$resp")"
 if [[ "$code" == "403" ]]; then fail_with_auth_help; fi
@@ -143,7 +150,7 @@ else
         [[ "$match" == "0" ]] && { echo "  - skip $pid ($pname) — not in --only list" >&2; continue; }
       fi
 
-      url="$API_URL/api/v1/sync/settings/import?to=$pid&validate=$(qs_bool "$DRY_RUN")&reset=$(qs_bool "$RESET")&allowUnknown=$(qs_bool "$ALLOW_UNKNOWN")"
+      url="$API_URL/api/v1/sync/settings/import?to=$pid$(qs_flags validate="$DRY_RUN" reset="$RESET" allowUnknown="$ALLOW_UNKNOWN")"
       resp="$(curl -sS -X POST "${AUTH_HEADER[@]}" -H 'Content-Type: application/json' --data-raw "$settings" -w '\n%{http_code}' "$url")"
       code="$(tail -n1 <<<"$resp")"; body="$(sed '$d' <<<"$resp")"
       if [[ "$code" == "403" ]]; then fail_with_auth_help; fi
@@ -168,7 +175,7 @@ else
       [[ "$match" == "0" ]] && { echo "  - skip $pid ($pname) — not in --only list" >&2; continue; }
     fi
 
-    url="$API_URL/api/v1/sync/profile/import?validate=$(qs_bool "$DRY_RUN")&reset=$(qs_bool "$RESET")&allowReplace=$(qs_bool "$ALLOW_REPLACE")&allowUnknown=$(qs_bool "$ALLOW_UNKNOWN")"
+    url="$API_URL/api/v1/sync/profile/import?$(qs_flags validate="$DRY_RUN" reset="$RESET" allowReplace="$ALLOW_REPLACE" allowUnknown="$ALLOW_UNKNOWN")"
     resp="$(curl -sS -X POST "${AUTH_HEADER[@]}" -H 'Content-Type: application/json' --data-raw "$prof" -w '\n%{http_code}' "$url")"
     code="$(tail -n1 <<<"$resp")"; body="$(sed '$d' <<<"$resp")"
     if [[ "$code" == "403" ]]; then fail_with_auth_help; fi

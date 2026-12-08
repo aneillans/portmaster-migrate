@@ -84,7 +84,10 @@ Useful flags (see `--help` on either script for the full list):
   missed (discovery is based on recently-seen connections, so an app that
   hasn't run in a while with a custom rule could be skipped).
 - `--dry-run` (import) — validate only, no changes.
-- `--reset` (import) — replace rather than merge existing settings.
+- `--reset` (import) — wipe each app profile's settings before applying,
+  instead of merging into them. Global settings are always replaced in full
+  (Portmaster's import does that regardless), so anything set only on the
+  target is lost.
 - `--allow-unknown` (import) — don't fail on settings keys the target's
   Portmaster version doesn't recognize (useful across version differences).
 
