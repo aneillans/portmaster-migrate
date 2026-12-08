@@ -22,10 +22,11 @@
 #   --api-url URL        Portmaster API base (default http://127.0.0.1:817)
 #   --api-key KEY        API key, if not using Development Mode
 #   --dry-run            Validate only; makes no changes (recommended first run)
-#   --reset               Wipe existing settings on each target before applying
-#                          (both global and per-profile) instead of merging.
-#   --allow-replace       Allow replacing an existing profile outright (profiles
-#                          only; default is to merge into a matching profile).
+#   --reset               Wipe an existing app profile's settings before applying
+#                          the bundle's, instead of merging into them. (Global
+#                          settings are always replaced in full by Portmaster.)
+#   --allow-replace       Replace an existing app profile outright (name, icon,
+#                          fingerprints, settings) instead of merging settings.
 #   --allow-unknown        Accept settings keys this Portmaster version doesn't
 #                           recognize (useful across differing Portmaster versions)
 #                           instead of failing on them.
@@ -175,15 +176,46 @@ else
       [[ "$match" == "0" ]] && { echo "  - skip $pid ($pname) — not in --only list" >&2; continue; }
     fi
 
-    url="$API_URL/api/v1/sync/profile/import?$(qs_flags validate="$DRY_RUN" reset="$RESET" allowReplace="$ALLOW_REPLACE" allowUnknown="$ALLOW_UNKNOWN")"
-    resp="$(curl -sS -X POST "${AUTH_HEADER[@]}" -H 'Content-Type: application/json' --data-raw "$prof" -w '\n%{http_code}' "$url")"
-    code="$(tail -n1 <<<"$resp")"; body="$(sed '$d' <<<"$resp")"
-    if [[ "$code" == "403" ]]; then fail_with_auth_help; fi
+    # The profile endpoint only reads flags from the query string when there is
+    # one; with an empty query it expects a JSON request wrapper instead. Always
+    # send the wrapper. Profile import never merges: on an existing profile it
+    # either refuses or replaces the whole profile (--allow-replace). So for a
+    # profile that already exists, merge its settings in via the settings
+    # import, which does merge (or wipes first with --reset).
+    pm_post() {  # pm_post URL BODY -> sets code, body
+      local r
+      r="$(curl -sS -X POST "${AUTH_HEADER[@]}" -H 'Content-Type: application/json' --data-raw "$2" -w '\n%{http_code}' "$1")"
+      code="$(tail -n1 <<<"$r")"; body="$(sed '$d' <<<"$r")"
+      if [[ "$code" == "403" ]]; then fail_with_auth_help; fi
+    }
+    wrap() {  # wrap VALIDATE(0|1)
+      jq -c --argjson v "$1" --argjson u "$ALLOW_UNKNOWN" --argjson r "$ALLOW_REPLACE" \
+        '{export: ., validateOnly: ($v == 1), allowUnknown: ($u == 1), allowReplaceProfiles: ($r == 1)}' <<<"$prof"
+    }
+    purl="$API_URL/api/v1/sync/profile/import"
+
+    pm_post "$purl" "$(wrap 1)"
     if [[ "$code" != "200" ]]; then
       echo "  - FAILED $pid ($pname): HTTP $code: $body" >&2
       continue
     fi
-    echo "  - OK $pid ($pname): $body" >&2
+    exists="$(jq -r '.replacesExisting' <<<"$body")"
+
+    if [[ "$exists" == "true" && "$ALLOW_REPLACE" != "1" ]]; then
+      mode="merged into existing profile"; [[ "$RESET" == "1" ]] && mode+=", after reset"
+      settings="$(jq -c '{type: "settings", config: (.config // {})}' <<<"$prof")"
+      url="$API_URL/api/v1/sync/settings/import?to=$pid$(qs_flags validate="$DRY_RUN" reset="$RESET" allowUnknown="$ALLOW_UNKNOWN")"
+      pm_post "$url" "$settings"
+    else
+      if [[ "$exists" == "true" ]]; then mode="replaced existing profile"; else mode="created"; fi
+      if [[ "$DRY_RUN" != "1" ]]; then pm_post "$purl" "$(wrap 0)"; fi
+    fi
+    if [[ "$code" != "200" ]]; then
+      echo "  - FAILED $pid ($pname): HTTP $code: $body" >&2
+      continue
+    fi
+    [[ "$DRY_RUN" == "1" ]] && mode+=", dry run"
+    echo "  - OK $pid ($pname) [$mode]: $body" >&2
   done
 fi
 
