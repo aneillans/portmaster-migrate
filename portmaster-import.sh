@@ -11,8 +11,14 @@
 #
 # Usage:
 #   ./portmaster-import.sh BUNDLE.json [options]
+#   ./portmaster-import.sh --from-s3 [KEY] [options]
 #
 # Options:
+#   --from-s3 [KEY]      Fetch the bundle from the S3 store (RustFS) instead of
+#                          a local file. KEY defaults to latest.json; see
+#                          `portmaster-sync.sh list` for older ones. Configured
+#                          as described in portmaster-sync.sh.
+#   --save FILE          With --from-s3, keep the downloaded bundle at FILE.
 #   --api-url URL        Portmaster API base (default http://127.0.0.1:817)
 #   --api-key KEY        API key, if not using Development Mode
 #   --dry-run            Validate only; makes no changes (recommended first run)
@@ -38,6 +44,9 @@ ALLOW_UNKNOWN=0
 SKIP_PROFILES=0
 ONLY_IDS=()
 BUNDLE=""
+FROM_S3=0
+S3_KEY=""
+SAVE_FILE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -49,12 +58,30 @@ while [[ $# -gt 0 ]]; do
     --allow-unknown) ALLOW_UNKNOWN=1; shift ;;
     --skip-profiles) SKIP_PROFILES=1; shift ;;
     --only) ONLY_IDS+=("$2"); shift 2 ;;
+    --from-s3)
+      FROM_S3=1; shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then S3_KEY="$1"; shift; fi ;;
+    --save) SAVE_FILE="$2"; shift 2 ;;
     -h|--help) grep '^#' "$0" | sed 's/^#//'; exit 0 ;;
     *)
       if [[ -z "$BUNDLE" ]]; then BUNDLE="$1"; shift; else echo "Unknown argument: $1" >&2; exit 1; fi
       ;;
   esac
 done
+
+if [[ "$FROM_S3" == "1" ]]; then
+  [[ -z "$BUNDLE" ]] || { echo "ERROR: give either a bundle file or --from-s3, not both." >&2; exit 1; }
+  # shellcheck source=portmaster-sync.sh
+  source "$(dirname "$(readlink -f "$0")")/portmaster-sync.sh"
+  pm_s3_load_config
+  if [[ -n "$SAVE_FILE" ]]; then
+    BUNDLE="$SAVE_FILE"
+  else
+    BUNDLE="$(mktemp --suffix=.json)"
+    trap 'rm -f "$BUNDLE"' EXIT
+  fi
+  pm_s3_pull "$BUNDLE" "$S3_KEY"
+fi
 
 if [[ -z "$BUNDLE" || ! -f "$BUNDLE" ]]; then
   echo "Usage: $0 BUNDLE.json [options]  (run with --help for details)" >&2

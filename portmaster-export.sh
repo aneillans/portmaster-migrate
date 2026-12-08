@@ -16,12 +16,15 @@
 #
 # Usage:
 #   ./portmaster-export.sh [-o output.json] [--api-url URL] [--api-key KEY]
-#                           [--profile SRC/ID ...] [--include-defaults]
+#                           [--profile SRC/ID ...] [--include-defaults] [--push]
 #
 #   --profile SRC/ID     Force-include a specific profile (e.g. local/_portmaster),
 #                         in addition to what's auto-discovered. Repeatable.
 #   --include-defaults   Also export profiles that have no customized settings
 #                         (normally skipped, since there's nothing to re-apply).
+#   --push               Also upload the bundle to the S3 store (RustFS), as
+#                         history/<timestamp>-<host>.json and latest.json.
+#                         See portmaster-sync.sh for configuration.
 #
 # Output: a single JSON bundle containing the global settings export and one
 # export per app profile that has custom (non-default) settings.
@@ -33,6 +36,7 @@ API_KEY=""
 OUT_FILE="portmaster-settings-$(date +%Y%m%d-%H%M%S).json"
 INCLUDE_DEFAULTS=0
 EXTRA_PROFILES=()
+PUSH=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,10 +45,17 @@ while [[ $# -gt 0 ]]; do
     --api-key) API_KEY="$2"; shift 2 ;;
     --profile) EXTRA_PROFILES+=("$2"); shift 2 ;;
     --include-defaults) INCLUDE_DEFAULTS=1; shift ;;
+    --push) PUSH=1; shift ;;
     -h|--help) grep '^#' "$0" | sed 's/^#//'; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+if [[ "$PUSH" == "1" ]]; then
+  # shellcheck source=portmaster-sync.sh
+  source "$(dirname "$(readlink -f "$0")")/portmaster-sync.sh"
+  pm_s3_load_config   # fail now, not after the export
+fi
 
 AUTH_HEADER=()
 [[ -n "$API_KEY" ]] && AUTH_HEADER=(-H "Authorization: Bearer $API_KEY")
@@ -200,4 +211,9 @@ if [[ "$spn_account_json" != "null" ]]; then
   echo "      UI (it will register as an additional device on your subscription)." >&2
 fi
 
-echo "Copy this file to the target machine and run portmaster-import.sh against it." >&2
+if [[ "$PUSH" == "1" ]]; then
+  pm_s3_push "$OUT_FILE"
+  echo "On the target machine: ./portmaster-import.sh --from-s3 --dry-run" >&2
+else
+  echo "Copy this file to the target machine and run portmaster-import.sh against it." >&2
+fi

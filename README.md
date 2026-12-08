@@ -40,6 +40,44 @@ Copy `portmaster-settings.json` to the target machine, then:
 ./portmaster-import.sh portmaster-settings.json             # apply for real
 ```
 
+### Via the S3 store (RustFS)
+
+Instead of copying the file by hand, push it to the bucket on
+`storage.neillans.co.uk` and pull it on the target:
+
+```sh
+./portmaster-export.sh -o portmaster-settings.json --push   # source machine
+./portmaster-import.sh --from-s3 --dry-run                   # target machine
+./portmaster-import.sh --from-s3
+```
+
+`portmaster-sync.sh` does the transfer and works on its own too:
+
+```sh
+./portmaster-sync.sh push portmaster-settings-merged.json   # upload an existing bundle
+./portmaster-sync.sh list                                   # what's stored
+./portmaster-sync.sh pull -o bundle.json history/<file>     # fetch an older one
+```
+
+Every push lands at `bundles/history/<UTC timestamp>-<host>.json` and
+overwrites `bundles/latest.json`, which `--from-s3` reads by default.
+
+Only curl, jq and sha256sum are needed (curl signs requests itself with
+`--aws-sigv4`). Credentials come from `~/.config/portmaster-migrate/s3.env`
+(mode 600), or the same variables in the environment:
+
+```sh
+PM_S3_ENDPOINT=https://storage.neillans.co.uk   # default
+PM_S3_BUCKET=portmaster                         # default
+PM_S3_PREFIX=bundles                            # default
+PM_S3_ACCESS_KEY=...
+PM_S3_SECRET_KEY=...
+```
+
+Use the restricted `portmaster-sync` RustFS user, which can only list, read and
+write objects in the `portmaster` bucket, not the root key. Copy `s3.env` to
+each machine you sync.
+
 Useful flags (see `--help` on either script for the full list):
 
 - `--profile SRC/ID` (export) — force-include a profile the auto-discovery
