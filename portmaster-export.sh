@@ -20,6 +20,9 @@
 #
 #   --profile SRC/ID     Force-include a specific profile (e.g. local/_portmaster),
 #                         in addition to what's auto-discovered. Repeatable.
+#                         Discovery lists every profile via
+#                         portmaster-list-profiles.py (needs python3); without
+#                         it, only apps with recent connections are found.
 #   --include-defaults   Also export profiles that have no customized settings
 #                         (normally skipped, since there's nothing to re-apply).
 #   --push               Also upload the bundle to the S3 store (RustFS), as
@@ -111,9 +114,25 @@ else
   echo "  - not logged in to an SPN account (or SPN not in use) — nothing to note" >&2
 fi
 
-echo "==> Discovering app profiles with recent activity" >&2
-netq="$(curl_api POST netquery/query -H 'Content-Type: application/json' -d '{}')"
-mapfile -t discovered < <(jq -r '.results[]?.profile // empty' <<<"$netq" | sort -u)
+# Discovery: list every profile from Portmaster's database (the websocket API
+# its UI uses, via portmaster-list-profiles.py). Without python3, fall back to
+# netquery, which only sees apps with recent connections, so it misses
+# customized profiles for apps that haven't run lately.
+discovered=()
+lister="$(dirname "$(readlink -f "$0")")/portmaster-list-profiles.py"
+lister_args=()
+[[ "$INCLUDE_DEFAULTS" == "1" ]] && lister_args+=(--all)
+if command -v python3 >/dev/null && [[ -f "$lister" ]] &&
+   profiles_out="$(PM_API_KEY="$API_KEY" python3 -I "$lister" "${lister_args[@]}" "$API_URL")"; then
+  echo "==> Listing all app profiles from Portmaster's database" >&2
+  mapfile -t discovered <<<"$profiles_out"
+else
+  echo "==> WARNING: couldn't list profiles from the database (needs python3);" >&2
+  echo "    falling back to apps with recent activity, which can miss profiles." >&2
+  echo "    Use --profile SRC/ID to add any that are missing." >&2
+  netq="$(curl_api POST netquery/query -H 'Content-Type: application/json' -d '{}')"
+  mapfile -t discovered < <(jq -r '.results[]?.profile // empty' <<<"$netq" | sort -u)
+fi
 
 # Merge discovered + manually-requested profiles, de-duplicated.
 declare -A profile_set
@@ -130,8 +149,12 @@ echo "==> Found ${#profile_set[@]} candidate profile(s); fetching each" >&2
 #    own built-in profiles (Portmaster Core Service, System DNS Client, Network
 #    Noise, ...), which already exist by fixed ID on every install and can't be
 #    imported via the profile API (they carry no fingerprints to validate).
-profiles_json="[]"
-internal_json="[]"
+# Collect entries in files: profiles carry icons, and passing the growing
+# array back to jq as an argument overflows the argument-size limit.
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+: > "$work_dir/profiles.jsonl"
+: > "$work_dir/internal.jsonl"
 for pid in "${!profile_set[@]}"; do
   resp="$(curl_api GET "sync/profile/export" -G --data-urlencode "id=$pid" -w '\n%{http_code}')"
   code="$(tail -n1 <<<"$resp")"
@@ -163,20 +186,20 @@ for pid in "${!profile_set[@]}"; do
       continue
     fi
     echo "  - include $pid ($name) [built-in profile, settings-only]" >&2
-    entry="$(jq -n --arg id "$pid" --arg name "$name" --argjson settings "$settings_body" \
-      '{id: $id, name: $name, settings: $settings}')"
-    internal_json="$(jq --argjson e "$entry" '. + [$e]' <<<"$internal_json")"
+    jq -c --arg id "$pid" --arg name "$name" '{id: $id, name: $name, settings: .}' \
+      <<<"$settings_body" >> "$work_dir/internal.jsonl"
   else
     echo "  - include $pid ($name)$( [[ "$has_config" == "false" ]] && echo ' [defaults only]')" >&2
-    profiles_json="$(jq --argjson p "$body" '. + [$p]' <<<"$profiles_json")"
+    jq -c . <<<"$body" >> "$work_dir/profiles.jsonl"
   fi
 done
 
 hostname_val="$(hostname 2>/dev/null || echo unknown)"
+printf '%s' "$global_body" > "$work_dir/global.json"
 jq -n \
-  --argjson global "$global_body" \
-  --argjson profiles "$profiles_json" \
-  --argjson internal_settings "$internal_json" \
+  --slurpfile global "$work_dir/global.json" \
+  --slurpfile profiles "$work_dir/profiles.jsonl" \
+  --slurpfile internal_settings "$work_dir/internal.jsonl" \
   --argjson spn_account "$spn_account_json" \
   --arg exported_at "$(date -Iseconds)" \
   --arg source_host "$hostname_val" \
@@ -185,7 +208,7 @@ jq -n \
      bundle_version: 1,
      exported_at: $exported_at,
      source_host: $source_host,
-     global: $global,
+     global: $global[0],
      profiles: $profiles,
      internal_settings: $internal_settings,
      spn_account_info: $spn_account
